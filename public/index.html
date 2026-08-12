@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QUEAKE 3 ARENA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/style.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <div id="hud">
+    <div id="crosshair"></div>
+    <div id="hp">--</div>
+    <div id="timer">WARMUP</div>
+    <div id="feed"></div>
+    <div id="banner"></div>
+    <div id="scoreboard"></div>
+    <div id="dmg"></div>
+    <div id="hitmark"></div>
+    <div id="ping">--ms</div>
+  </div>
+
+  <div id="overlay">
+    <div class="hazard-bar"></div>
+    <div class="join-card">
+      <p class="kicker">PUBLIC DEATHMATCH · ROOM ARENA</p>
+      <h1>QUEAKE 3 ARENA</h1>
+      <p class="sub">Low-poly rail. No armor. Ten frags or two minutes.</p>
+      <label class="nick-label" for="nick">CALLSIGN</label>
+      <input id="nick" type="text" maxlength="16" autocomplete="off" spellcheck="false" />
+      <button id="enter" type="button">ENTER ARENA</button>
+      <ul class="hints">
+        <li><kbd>WASD</kbd> move</li>
+        <li><kbd>MOUSE</kbd> look</li>
+        <li><kbd>LMB</kbd> rail</li>
+        <li><kbd>SPACE</kbd> jump</li>
+        <li><kbd>SHIFT</kbd> walk</li>
+        <li><kbd>TAB</kbd> scores</li>
+      </ul>
+    </div>
+    <div id="lockhint">CLICK TO LOCK IN · ESC RELEASES</div>
+    <div class="hazard-bar bottom"></div>
+  </div>
+
+  <script type="module" src="/js/game.js"></script>
+</body>
+</html>
