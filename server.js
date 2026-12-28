@@ -182,7 +182,7 @@ function pickColor() {
 }
 
 function sanitizeName(name) {
-  const s = String(name ?? '')
+  const s = (typeof name === 'string' ? name : '')
     .replace(/[^\w \-]/g, '')
     .trim()
     .slice(0, 16);
@@ -478,6 +478,9 @@ function onShoot(p, msg) {
 wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.player = null;
+  ws.on('error', (err) => {
+    console.warn('[ws] socket error:', err.message);
+  });
   ws.on('pong', () => {
     ws.isAlive = true;
   });
