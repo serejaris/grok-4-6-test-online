@@ -133,6 +133,36 @@ body::after {
   margin-top: 4px;
 }
 
+#ammo {
+  position: absolute;
+  left: 150px;
+  bottom: 38px;
+  font-family: "Black Ops One", Impact, sans-serif;
+  font-size: 28px;
+  line-height: 0.9;
+  color: var(--olive);
+  text-shadow:
+    0 0 10px rgba(154, 170, 74, 0.55),
+    2px 2px 0 #1a1408;
+  letter-spacing: 3px;
+}
+
+#ammo::after {
+  content: "LMB";
+  display: block;
+  font-family: "Share Tech Mono", monospace;
+  font-size: 12px;
+  letter-spacing: 4px;
+  color: var(--rust);
+  text-shadow: none;
+  margin-top: 6px;
+}
+
+#ammo.muted {
+  color: var(--muted);
+  text-shadow: 2px 2px 0 #1a1408;
+}
+
 #timer {
   position: absolute;
   top: 18px;

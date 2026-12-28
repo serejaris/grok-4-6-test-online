@@ -1,17 +1,25 @@
 import * as THREE from 'three';
 
-const FIRE_MS = 180;
-const RANGE = 78;
 const EYE = 1.52;
 const INTERP_MS = 80;
 const STATE_HZ = 40;
 const PING_MS = 2000;
+
+const WEAPONS = [
+  { id: 0, name: 'MG', dmg: 12, fireMs: 90, range: 48, sfx: 'mg', tracer: 0xffc84a },
+  { id: 1, name: 'SG', dmg: 64, fireMs: 750, range: 16, sfx: 'sg', tracer: 0xff6a2a },
+  { id: 2, name: 'LG', dmg: 18, fireMs: 55, range: 26, sfx: 'lg', tracer: 0xfff14a },
+  { id: 3, name: 'RG', dmg: 80, fireMs: 1400, range: 90, sfx: 'rg', tracer: 0x6ec8ff },
+];
+
+const SFX_FILES = ['mg', 'sg', 'lg', 'rg', 'hit', 'hurt', 'death', 'pickup', 'jump', 'pad', 'fight', 'roundover'];
 
 const view = document.getElementById('view');
 const overlay = document.getElementById('overlay');
 const nickEl = document.getElementById('nick');
 const enterBtn = document.getElementById('enter');
 const hpEl = document.getElementById('hp');
+const ammoEl = document.getElementById('ammo');
 const timerEl = document.getElementById('timer');
 const feedEl = document.getElementById('feed');
 const bannerEl = document.getElementById('banner');
@@ -31,15 +39,20 @@ const remotes = new Map();
 const snapBuf = [];
 const tracers = [];
 const feed = [];
+const sfxBank = {};
 
 let arena = null;
 let boxes = [];
 let pads = [];
 let playerCfg = null;
+let weaponPads = [];
 
 let renderer, scene, camera, gun, clock;
 let sun = null;
 let padMats = [];
+let pickupMats = [];
+let fpGuns = [];
+let muted = false;
 
 const me = {
   id: 0,
@@ -60,6 +73,7 @@ const me = {
   wins: 0,
   color: '#c4a24a',
   spawnProtUntil: 0,
+  w: 0,
 };
 
 let ws = null;
@@ -80,6 +94,11 @@ let bob = 0;
 let gunKick = 0;
 let showBoard = false;
 let padLatch = new Set();
+
+function weaponOf(id) {
+  const w = id | 0;
+  return WEAPONS[w] || WEAPONS[0];
+}
 
 function serverNow() {
   return Date.now() + clockOffset;
@@ -126,6 +145,51 @@ function lookDir() {
   return [-sy * cp, sp, -cy * cp];
 }
 
+function lambert(color, emissive, intensity) {
+  return new THREE.MeshLambertMaterial({
+    color,
+    emissive: emissive || 0x000000,
+    emissiveIntensity: intensity || 0,
+  });
+}
+
+function boxMesh(sx, sy, sz, material, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), material);
+  m.position.set(x || 0, y || 0, z || 0);
+  return m;
+}
+
+function loadSfx() {
+  for (const name of SFX_FILES) {
+    const pool = [];
+    for (let i = 0; i < 4; i++) {
+      const a = new Audio('/sfx/' + name + '.mp3');
+      a.preload = 'auto';
+      a.addEventListener('error', () => {
+        a._missing = true;
+      });
+      pool.push(a);
+    }
+    sfxBank[name] = { i: 0, pool };
+  }
+}
+
+function playSfx(name) {
+  if (muted || !name) return;
+  const bank = sfxBank[name];
+  if (!bank) return;
+  const clip = bank.pool[bank.i];
+  bank.i = (bank.i + 1) % bank.pool.length;
+  if (!clip || clip._missing) return;
+  try {
+    clip.currentTime = 0;
+    const p = clip.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {
+    /* missing or blocked audio must not throw */
+  }
+}
+
 function makeLabel(text, color) {
   const c = document.createElement('canvas');
   c.width = 256;
@@ -166,28 +230,168 @@ function refreshLabel(sprite, text, color) {
   tex.needsUpdate = true;
 }
 
-function buildGun() {
+function buildMgMesh() {
   const g = new THREE.Group();
-  const steel = new THREE.MeshLambertMaterial({ color: 0x2a2e28 });
-  const rust = new THREE.MeshLambertMaterial({ color: 0x6b3a2a });
-  const coil = new THREE.MeshLambertMaterial({
-    color: 0xe6c12a,
-    emissive: 0x8a6a10,
-    emissiveIntensity: 0.9,
-  });
-  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.28), rust);
-  stock.position.set(0, -0.04, 0.08);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.42), steel);
-  body.position.set(0, 0.01, -0.12);
-  const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.55), steel);
-  barrel.position.set(0, 0.02, -0.48);
-  const ring = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.08), coil);
-  ring.position.set(0, 0.02, -0.72);
-  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.04, 0.04), coil);
-  sight.position.set(0, 0.07, -0.22);
-  g.add(stock, body, barrel, ring, sight);
-  g.position.set(0.24, -0.22, -0.42);
+  const steel = lambert(0x3a3e38);
+  const dark = lambert(0x1c1e1a);
+  const grip = lambert(0x4a3224);
+  const mag = lambert(0x2a2c26);
+  g.add(boxMesh(0.09, 0.1, 0.38, steel, 0, 0.02, -0.08));
+  g.add(boxMesh(0.07, 0.07, 0.22, dark, 0, 0.03, -0.34));
+  g.add(boxMesh(0.035, 0.035, 0.28, steel, 0, 0.035, -0.54));
+  g.add(boxMesh(0.05, 0.16, 0.08, mag, 0.01, -0.1, -0.06));
+  g.add(boxMesh(0.055, 0.12, 0.08, grip, 0, -0.1, 0.08));
+  g.add(boxMesh(0.07, 0.08, 0.16, grip, 0, -0.02, 0.2));
+  g.add(boxMesh(0.014, 0.05, 0.04, dark, 0, 0.09, -0.18));
+  g.add(boxMesh(0.08, 0.02, 0.12, dark, 0, 0.08, -0.02));
   return g;
+}
+
+function buildSgMesh() {
+  const g = new THREE.Group();
+  const wood = lambert(0x6b3a22);
+  const steel = lambert(0x4a4640);
+  const dark = lambert(0x22201c);
+  const brass = lambert(0xb8862a, 0x5a3a08, 0.35);
+  g.add(boxMesh(0.1, 0.1, 0.28, steel, 0, 0.01, -0.06));
+  g.add(boxMesh(0.08, 0.08, 0.22, dark, 0, 0.0, -0.28));
+  g.add(boxMesh(0.11, 0.11, 0.1, brass, 0, 0.01, -0.4));
+  g.add(boxMesh(0.07, 0.07, 0.2, wood, 0, -0.02, 0.16));
+  g.add(boxMesh(0.09, 0.14, 0.08, wood, 0, -0.08, 0.26));
+  g.add(boxMesh(0.05, 0.05, 0.2, steel, 0, -0.05, -0.2));
+  g.add(boxMesh(0.12, 0.04, 0.08, dark, 0, 0.07, -0.1));
+  return g;
+}
+
+function buildLgMesh() {
+  const g = new THREE.Group();
+  const body = lambert(0x2c3220);
+  const shaft = lambert(0xe6c12a, 0xa88810, 1.15);
+  const coil = lambert(0xfff18a, 0xc4a020, 1.4);
+  const grip = lambert(0x3a2a16);
+  g.add(boxMesh(0.08, 0.09, 0.22, body, 0, 0.01, 0.02));
+  g.add(boxMesh(0.03, 0.03, 0.72, shaft, 0, 0.03, -0.42));
+  g.add(boxMesh(0.07, 0.07, 0.04, coil, 0, 0.03, -0.22));
+  g.add(boxMesh(0.07, 0.07, 0.04, coil, 0, 0.03, -0.36));
+  g.add(boxMesh(0.07, 0.07, 0.04, coil, 0, 0.03, -0.5));
+  g.add(boxMesh(0.07, 0.07, 0.04, coil, 0, 0.03, -0.64));
+  g.add(boxMesh(0.05, 0.12, 0.07, grip, 0, -0.09, 0.08));
+  g.add(boxMesh(0.04, 0.04, 0.08, shaft, 0, 0.08, -0.08));
+  return g;
+}
+
+function buildRgMesh() {
+  const g = new THREE.Group();
+  const dark = lambert(0x16181c);
+  const steel = lambert(0x2a3038);
+  const slit = lambert(0x6ec8ff, 0x245888, 1.3);
+  const cap = lambert(0x1c1410);
+  g.add(boxMesh(0.08, 0.08, 0.3, steel, 0, 0.02, 0.02));
+  g.add(boxMesh(0.045, 0.045, 0.88, dark, 0, 0.03, -0.52));
+  g.add(boxMesh(0.018, 0.018, 0.86, slit, 0, 0.055, -0.52));
+  g.add(boxMesh(0.1, 0.1, 0.12, cap, 0, 0.02, 0.18));
+  g.add(boxMesh(0.05, 0.13, 0.07, dark, 0, -0.08, 0.08));
+  g.add(boxMesh(0.06, 0.03, 0.1, slit, 0, 0.09, -0.08));
+  g.add(boxMesh(0.03, 0.03, 0.06, steel, 0, 0.03, -0.96));
+  return g;
+}
+
+function buildWeaponMesh(w) {
+  if (w === 1) return buildSgMesh();
+  if (w === 2) return buildLgMesh();
+  if (w === 3) return buildRgMesh();
+  return buildMgMesh();
+}
+
+function buildFpRig() {
+  const rig = new THREE.Group();
+  fpGuns = [0, 1, 2, 3].map((w) => {
+    const mesh = buildWeaponMesh(w);
+    mesh.visible = w === 0;
+    rig.add(mesh);
+    return mesh;
+  });
+  rig.position.set(0.24, -0.22, -0.42);
+  return rig;
+}
+
+function buildHeldWeapon(w) {
+  const g = buildWeaponMesh(w);
+  g.scale.setScalar(0.55);
+  g.rotation.y = 0;
+  g.rotation.x = 0.08;
+  return g;
+}
+
+function buildPickupMesh(w) {
+  const g = new THREE.Group();
+  const glow = [0xffc84a, 0xff6a2a, 0xfff14a, 0x6ec8ff][w] || 0xffc84a;
+  const baseMat = lambert(0x241c12, glow, 0.7);
+  const ringMat = lambert(glow, glow, 1.05);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, 0.1, 8), baseMat);
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.06, 8), ringMat);
+  ring.position.y = 0.06;
+  const icon = buildWeaponMesh(w);
+  icon.scale.setScalar(1.15);
+  icon.position.y = 0.46;
+  icon.rotation.y = 0.4;
+  const light = new THREE.PointLight(glow, 1.15, 6.5, 2);
+  light.position.y = 0.55;
+  g.add(base, ring, icon, light);
+  pickupMats.push(baseMat, ringMat);
+  g.userData.icon = icon;
+  return g;
+}
+
+function setLocalWeapon(w) {
+  const id = clamp(w | 0, 0, 3);
+  me.w = id;
+  for (let i = 0; i < fpGuns.length; i++) fpGuns[i].visible = i === id;
+  updateAmmo();
+}
+
+function setRemoteWeapon(root, w) {
+  if (!root || !root.userData.held) return;
+  const id = clamp(w | 0, 0, 3);
+  root.userData.w = id;
+  const kids = root.userData.held.children;
+  for (let i = 0; i < kids.length; i++) kids[i].visible = i === id;
+}
+
+function clearWeaponPads() {
+  for (const pad of weaponPads) {
+    scene.remove(pad.root);
+    pad.root.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose && m.dispose());
+        else if (o.material.dispose) o.material.dispose();
+      }
+    });
+  }
+  weaponPads = [];
+  pickupMats = [];
+}
+
+function buildWeaponPads(spawns, up) {
+  clearWeaponPads();
+  (spawns || []).forEach((s, i) => {
+    const w = clamp(s.w | 0, 1, 3);
+    const root = buildPickupMesh(w);
+    const y = Number.isFinite(s.y) ? s.y : 0.55;
+    root.position.set(s.x, y, s.z);
+    const available = !up || up[i] !== 0;
+    root.visible = available;
+    scene.add(root);
+    weaponPads.push({ root, w, y, phase: i * 0.9, up: available });
+  });
+}
+
+function setWeaponPad(i, up) {
+  const pad = weaponPads[i];
+  if (!pad) return;
+  pad.up = !!up;
+  pad.root.visible = !!up;
 }
 
 function addBoxMesh(b) {
@@ -237,20 +441,33 @@ function addPad(p) {
 
 function buildRemote(player) {
   const color = hexColor(player.color, 0x888888);
-  const mat = new THREE.MeshLambertMaterial({ color });
-  const dark = new THREE.MeshLambertMaterial({ color: 0x1a1612 });
+  const mat = lambert(color);
+  const dark = lambert(0x1a1612);
+  const shade = lambert(0x2a241c);
   const root = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.88, 2, 6), mat);
-  body.position.y = 0.86;
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.18), dark);
-  visor.position.set(0, 1.42, -0.28);
+
+  const torso = boxMesh(0.56, 0.68, 0.34, mat, 0, 1.06, 0);
+  const head = boxMesh(0.34, 0.32, 0.32, mat, 0, 1.58, 0);
+  const visor = boxMesh(0.3, 0.1, 0.12, dark, 0, 1.58, -0.14);
+  const legL = boxMesh(0.18, 0.72, 0.2, shade, -0.14, 0.36, 0);
+  const legR = boxMesh(0.18, 0.72, 0.2, shade, 0.14, 0.36, 0);
   const tag = makeLabel(player.name, player.color);
-  tag.position.y = 2.05;
-  root.add(body, visor, tag);
+  tag.position.y = 2.08;
+
+  const hand = new THREE.Group();
+  hand.position.set(0.36, 1.08, -0.26);
+  const held = new THREE.Group();
+  for (let w = 0; w < 4; w++) {
+    const gunMesh = buildHeldWeapon(w);
+    gunMesh.visible = w === (player.w || 0);
+    held.add(gunMesh);
+  }
+  hand.add(held);
+
+  root.add(torso, head, visor, legL, legR, tag, hand);
   root.position.set(player.x || 0, player.y || 0, player.z || 0);
   root.rotation.y = player.yaw || 0;
-
-  root.userData = { mat, tag, visor };
+  root.userData = { mat, tag, visor, held, w: player.w || 0 };
   scene.add(root);
   remotes.set(player.id, root);
   return root;
@@ -287,6 +504,7 @@ function upsertPlayer(p) {
     deaths: p.deaths ?? prev.deaths ?? 0,
     wins: p.wins ?? prev.wins ?? 0,
     alive: p.alive ?? prev.alive ?? true,
+    w: Number.isFinite(p.w) ? p.w : prev.w ?? 0,
   };
   roster.set(p.id, rec);
   if (p.id === me.id) {
@@ -296,6 +514,7 @@ function upsertPlayer(p) {
     me.deaths = rec.deaths;
     me.wins = rec.wins;
     me.color = rec.color;
+    if (Number.isFinite(p.w)) setLocalWeapon(p.w);
     updateHp();
   } else if (!remotes.has(p.id)) {
     buildRemote(rec);
@@ -303,6 +522,7 @@ function upsertPlayer(p) {
     const mesh = remotes.get(p.id);
     mesh.userData.mat.color.setHex(hexColor(rec.color));
     refreshLabel(mesh.userData.tag, rec.name, rec.color);
+    if (Number.isFinite(p.w)) setRemoteWeapon(mesh, p.w);
   }
 }
 
@@ -374,6 +594,7 @@ function applyPads() {
       me.vy = Math.max(me.vy, pad.impulse[1]);
       me.vz += pad.impulse[2];
       me.grounded = false;
+      playSfx('pad');
     } else if (!on) {
       padLatch.delete(id);
     }
@@ -417,6 +638,7 @@ function simulate(dt) {
   if (me.grounded && keys.has(' ')) {
     me.vy = playerCfg.jump;
     me.grounded = false;
+    playSfx('jump');
   }
   me.vy -= playerCfg.gravity * dt;
 
@@ -459,12 +681,19 @@ function applySpawn(spawn) {
   me.grounded = true;
   me.spawnProtUntil = performance.now() + 1500;
   padLatch.clear();
+  setLocalWeapon(0);
   updateHp();
 }
 
 function updateHp() {
   hpEl.textContent = String(Math.max(0, Math.round(me.hp)));
   hpEl.classList.toggle('low', me.hp <= 28);
+}
+
+function updateAmmo() {
+  if (!ammoEl) return;
+  ammoEl.textContent = weaponOf(me.w).name;
+  ammoEl.classList.toggle('muted', muted);
 }
 
 function pushFeed(html) {
@@ -509,13 +738,14 @@ function esc(s) {
     .replace(/>/g, '&gt;');
 }
 
-function spawnTracer(o, d, local) {
+function spawnTracer(o, d, local, w) {
+  const wep = weaponOf(w);
   const dir = new THREE.Vector3(d[0], d[1], d[2]).normalize();
   const start = new THREE.Vector3(o[0], o[1], o[2]).addScaledVector(dir, local ? 0.4 : 0);
-  const end = start.clone().addScaledVector(dir, RANGE);
+  const end = start.clone().addScaledVector(dir, wep.range);
   const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
   const mat = new THREE.LineBasicMaterial({
-    color: local ? 0xfff1a0 : 0xe6c12a,
+    color: local ? 0xfff1a0 : wep.tracer,
     transparent: true,
     opacity: 0.95,
   });
@@ -565,6 +795,7 @@ function sampleRemote(id, t) {
     pitch: lerp(sa.pitch, sb.pitch, f),
     hp: sb.hp,
     alive: sb.alive,
+    w: Number.isFinite(sb.w) ? sb.w : sa.w,
   };
 }
 
@@ -577,13 +808,15 @@ function updateRemotes() {
       if (rec && !rec.alive) mesh.visible = false;
       if (!s) continue;
     }
-    mesh.visible = !!(s.alive);
+    mesh.visible = !!s.alive;
     mesh.position.set(s.x, s.y, s.z);
     mesh.rotation.y = s.yaw;
+    if (Number.isFinite(s.w)) setRemoteWeapon(mesh, s.w);
     if (rec) {
       rec.x = s.x;
       rec.y = s.y;
       rec.z = s.z;
+      if (Number.isFinite(s.w)) rec.w = s.w;
     }
   }
 }
@@ -604,7 +837,8 @@ function shoot() {
   if (!joined || !me.alive || !locked) return;
   const now = performance.now();
   if (now < me.spawnProtUntil) return;
-  if (now - lastShot < FIRE_MS) return;
+  const wep = weaponOf(me.w);
+  if (now - lastShot < wep.fireMs) return;
   lastShot = now;
   const o = eyePos();
   const d = lookDir();
@@ -614,8 +848,9 @@ function shoot() {
   d[1] /= len;
   d[2] /= len;
   send({ t: 'shoot', o, d });
-  spawnTracer(o, d, true);
-  gunKick = 0.08;
+  spawnTracer(o, d, true, me.w);
+  playSfx(wep.sfx);
+  gunKick = me.w === 1 ? 0.14 : me.w === 3 ? 0.16 : 0.08;
 }
 
 function onWelcome(msg) {
@@ -638,16 +873,22 @@ function onWelcome(msg) {
       pitch: p.pitch,
       hp: p.hp,
       alive: p.alive,
+      w: p.w || 0,
     });
   }
   snapBuf.length = 0;
   snapBuf.push({ t: msg.now || serverNow(), states: welcomeStates });
   applySpawn(msg.spawn);
+  const self = (msg.players || []).find((p) => p.id === msg.id);
+  if (self && Number.isFinite(self.w)) setLocalWeapon(self.w);
+  else setLocalWeapon(0);
+  buildWeaponPads(msg.weaponSpawns || arena.weaponSpawns || [], msg.weapons);
   overlay.classList.add('playing');
   overlay.classList.remove('hidden');
   view.requestPointerLock();
   showBanner(round.phase === 'live' ? 'FIGHT' : round.phase.toUpperCase());
   updateHp();
+  updateAmmo();
   renderBoard();
 }
 
@@ -682,6 +923,7 @@ function applyRound(r, silent) {
           deaths: row.deaths,
           wins: row.wins,
           alive: true,
+          w: 0,
         });
       }
       if (row.id === me.id) {
@@ -693,9 +935,13 @@ function applyRound(r, silent) {
   }
   renderBoard();
   if (!silent && r.phase !== prev) {
-    if (r.phase === 'live') showBanner('FIGHT');
-    else if (r.phase === 'intermission') showBanner('ROUND OVER', true);
-    else showBanner('WARMUP');
+    if (r.phase === 'live') {
+      showBanner('FIGHT');
+      playSfx('fight');
+    } else if (r.phase === 'intermission') {
+      showBanner('ROUND OVER', true);
+      playSfx('roundover');
+    } else showBanner('WARMUP');
   }
 }
 
@@ -729,12 +975,16 @@ function onMessage(ev) {
         if (rec) {
           rec.hp = p.hp;
           rec.alive = p.alive;
+          if (Number.isFinite(p.w)) rec.w = p.w;
         }
         if (p.id === me.id) {
           me.hp = p.hp;
           if (me.alive && !p.alive) me.alive = false;
           if (!me.alive && p.alive) me.alive = true;
+          if (Number.isFinite(p.w) && p.w !== me.w) setLocalWeapon(p.w);
           updateHp();
+        } else if (Number.isFinite(p.w) && remotes.has(p.id)) {
+          setRemoteWeapon(remotes.get(p.id), p.w);
         }
       }
       snapBuf.push({ t: msg.now || serverNow(), states });
@@ -742,7 +992,12 @@ function onMessage(ev) {
       break;
     }
     case 'shoot':
-      if (msg.id !== me.id && msg.o && msg.d) spawnTracer(msg.o, msg.d, false);
+      if (msg.o && msg.d) {
+        if (msg.id !== me.id) {
+          spawnTracer(msg.o, msg.d, false, msg.w);
+          playSfx(weaponOf(msg.w).sfx);
+        }
+      }
       break;
     case 'hit': {
       const rec = roster.get(msg.id);
@@ -752,10 +1007,12 @@ function onMessage(ev) {
         updateHp();
         dmgEl.classList.add('flash');
         dmgTimer = performance.now() + 140;
+        playSfx('hurt');
       }
       if (msg.by === me.id) {
         hitEl.classList.add('on');
         hitTimer = performance.now() + 90;
+        playSfx('hit');
       }
       break;
     }
@@ -766,6 +1023,7 @@ function onMessage(ev) {
         victim.alive = false;
         victim.deaths = msg.victimDeaths;
         victim.hp = 0;
+        victim.w = 0;
       }
       if (killer) killer.kills = msg.killerKills;
       if (msg.id === me.id) {
@@ -774,6 +1032,7 @@ function onMessage(ev) {
         me.hp = 0;
         me.vx = 0;
         me.vz = 0;
+        setLocalWeapon(0);
         updateHp();
         dmgEl.classList.add('flash');
         dmgTimer = performance.now() + 280;
@@ -783,6 +1042,8 @@ function onMessage(ev) {
         hitEl.classList.add('on');
         hitTimer = performance.now() + 140;
       }
+      if (remotes.has(msg.id)) setRemoteWeapon(remotes.get(msg.id), 0);
+      playSfx('death');
       pushFeed(`<b>${esc(nameOf(msg.by))}</b> fragged <em>${esc(nameOf(msg.id))}</em>`);
       renderBoard();
       break;
@@ -792,6 +1053,7 @@ function onMessage(ev) {
       if (rec) {
         rec.alive = true;
         rec.hp = 100;
+        rec.w = 0;
         if (msg.spawn) {
           rec.x = msg.spawn[0];
           rec.y = msg.spawn[1];
@@ -800,6 +1062,7 @@ function onMessage(ev) {
         }
       }
       if (msg.id === me.id) applySpawn(msg.spawn);
+      if (remotes.has(msg.id)) setRemoteWeapon(remotes.get(msg.id), 0);
       if (msg.spawn && snapBuf.length) {
         const last = snapBuf[snapBuf.length - 1];
         last.states.set(msg.id, {
@@ -811,10 +1074,26 @@ function onMessage(ev) {
           pitch: 0,
           hp: 100,
           alive: true,
+          w: 0,
         });
       }
       break;
     }
+    case 'weapon': {
+      setWeaponPad(msg.i, false);
+      const rec = roster.get(msg.id);
+      if (rec && Number.isFinite(msg.w)) rec.w = msg.w;
+      if (msg.id === me.id && Number.isFinite(msg.w)) {
+        setLocalWeapon(msg.w);
+        playSfx('pickup');
+      } else if (remotes.has(msg.id) && Number.isFinite(msg.w)) {
+        setRemoteWeapon(remotes.get(msg.id), msg.w);
+      }
+      break;
+    }
+    case 'weaponup':
+      setWeaponPad(msg.i, true);
+      break;
     case 'round':
       applyRound(msg, false);
       break;
@@ -875,6 +1154,11 @@ function onKey(e, down) {
     tryJoin();
     return;
   }
+  if (down && k === 'm' && document.activeElement !== nickEl) {
+    muted = !muted;
+    updateAmmo();
+    return;
+  }
   if (down && k === 'r' && joined) {
     overlay.classList.add('hidden');
   }
@@ -928,6 +1212,13 @@ function frame() {
 
   const pulse = 0.75 + Math.sin(now * 0.008) * 0.25;
   for (const m of padMats) m.emissiveIntensity = pulse;
+  for (const m of pickupMats) m.emissiveIntensity = 0.55 + pulse * 0.7;
+  for (const pad of weaponPads) {
+    if (!pad.root.visible) continue;
+    pad.root.rotation.y += dt * 1.35;
+    pad.root.position.y = pad.y + Math.sin(now * 0.004 + pad.phase) * 0.08;
+    if (pad.root.userData.icon) pad.root.userData.icon.rotation.y += dt * 1.8;
+  }
   if (sun) sun.intensity = 0.82 + Math.sin(now * 0.0004) * 0.04;
 
   updateRemotes();
@@ -968,6 +1259,7 @@ function frame() {
 }
 
 async function boot() {
+  loadSfx();
   const res = await fetch('/arena.json');
   arena = await res.json();
   playerCfg = arena.player;
@@ -997,10 +1289,11 @@ async function boot() {
   for (const b of boxes) addBoxMesh(b);
   for (const p of arena.pads || []) addPad(p);
 
-  gun = buildGun();
+  gun = buildFpRig();
   camera.add(gun);
   scene.add(camera);
   gun.visible = false;
+  setLocalWeapon(0);
 
   clock = new THREE.Clock();
   resize();

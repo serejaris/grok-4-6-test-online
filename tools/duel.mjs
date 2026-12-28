@@ -110,6 +110,19 @@ try {
 
   const round = [...a.inbox, ...b.inbox].reverse().find((m) => m.t === "round");
 
+  const lastSnap = [...a.inbox].reverse().find((m) => m.t === "snapshot");
+  const me = lastSnap && Array.isArray(lastSnap.players)
+    ? lastSnap.players.find((p) => p.id === welcomeA.id)
+    : null;
+  const from = me ? [me.x, me.y, me.z, me.yaw || 0] : posA;
+  const pads = welcomeA.weaponSpawns;
+  if (!Array.isArray(pads) || !pads[0]) throw new Error("welcome missing weaponSpawns[0]");
+  const pad = pads[0];
+  await new Promise((r) => setTimeout(r, 350));
+  await walk(a, from, [pad.x, pad.y, pad.z, 0]);
+  const pickup = await a.wait((m) => m.t === "weapon", 4000);
+
+
   a.ws.close();
   b.ws.close();
   clearTimeout(deadline);
@@ -121,6 +134,7 @@ try {
     ids: [welcomeA.id, welcomeB.id],
     snapshotSeesPeer: Boolean(seenA && seenB),
     combat: hit.t,
+    pickup: { i: pickup.i, id: pickup.id, w: pickup.w },
     phase: (round && round.phase) || health.phase,
   }));
 } catch (err) {
